@@ -30,3 +30,8 @@
 *.exe
 *.out
 *.app
+# .pgn used for opening book
+*.pgn
+# Godot 4+ specific ignores
+.godot/
+/android/
