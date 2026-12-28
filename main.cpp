@@ -1046,22 +1046,23 @@ int qsearch(Board &board, int alpha, int beta, int ply, SearchData &sd)
         return relativeEvaluate(board);
     bool inCheck = board.inCheck();
     Movelist moves;
+    int bestScore;
 
     if (inCheck)
     {
-        movegen::legalmoves(moves, board); // cant stand pat in check,search all evasions
+        movegen::legalmoves(moves, board);
         if (moves.empty())
-        {
             return -MATE + ply;
-        }
+        bestScore = -INF;
     }
     else
     {
         int standPat = relativeEvaluate(board);
         if (standPat >= beta)
-            return beta;
+            return standPat;
         if (standPat > alpha)
             alpha = standPat;
+        bestScore = standPat;
         movegen::legalmoves<movegen::MoveGenType::CAPTURE>(moves, board);
     }
 
@@ -1085,12 +1086,18 @@ int qsearch(Board &board, int alpha, int beta, int ply, SearchData &sd)
         int score = -qsearch(board, -beta, -alpha, ply + 1, sd);
         board.unmakeMove(m);
 
-        if (score >= beta)
-            return beta;
-        if (score > alpha)
-            alpha = score;
+        if (score > bestScore)
+        {
+            bestScore = score;
+            if (score > alpha)
+            {
+                alpha = score;
+                if (score >= beta)
+                    return score;
+            }
+        }
     }
-    return alpha;
+    return bestScore;
 }
 
 int negaMax(Board &board, int depth, int alpha, int beta, int ply, SearchData &sd)
@@ -1131,14 +1138,14 @@ int negaMax(Board &board, int depth, int alpha, int beta, int ply, SearchData &s
             switch (e->genBound & 3)
             {
             case BOUND_EXACT:
-                return std::clamp(s, alpha, beta);
+                return s;
             case BOUND_LOWER:
                 if (s >= beta)
-                    return beta;
+                    return s;
                 break;
             case BOUND_UPPER:
                 if (s <= alpha)
-                    return alpha;
+                    return s;
                 break;
             }
         }
@@ -1153,51 +1160,57 @@ int negaMax(Board &board, int depth, int alpha, int beta, int ply, SearchData &s
 
     if (ply > 0 && board.isHalfMoveDraw())
         return 0;
-    // after adding endgame tablebse
-    // if (ply > 0) { int tbScore; if (tb::probeWdl(board, ply, tbScore)) return std::clamp(tbScore, alpha, beta); }
 
     scoreMoves(board, moves, ttMove, sd, ply);
-    int color = (int)board.sideToMove();
+    const int color = (int)board.sideToMove();
     const int origAlpha = alpha;
+    int bestScore = -INF;
     Move bestMove = Move::NO_MOVE;
 
     for (int i = 0; i < moves.size(); i++)
     {
         Move m = pickMove(moves, i);
-        bool quiet = !board.isCapture(m) && m.typeOf() != Move::PROMOTION;
+        const bool quiet = !board.isCapture(m) && m.typeOf() != Move::PROMOTION;
 
         board.makeMove(m);
         int score = -negaMax(board, depth - 1, -beta, -alpha, ply + 1, sd);
         board.unmakeMove(m);
 
         if (sd.stop.load(std::memory_order_relaxed))
-            return 0; // interrupted search, discard result
+            return 0;
 
-        if (score >= beta)
+        if (score > bestScore)
         {
-            if (quiet)
-            {
-                if (sd.killers[ply][0] != m)
-                {
-                    sd.killers[ply][1] = sd.killers[ply][0];
-                    sd.killers[ply][0] = m;
-                }
-                int &h = sd.history[color][m.from().index()][m.to().index()];
-                h = std::min(h + depth * depth, 6000);
-            }
-            sd.tt.store(key, beta, depth, BOUND_LOWER, m, ply);
-            return beta;
-        }
-        if (score > alpha)
-        {
-            alpha = score;
+            bestScore = score;
             bestMove = m;
-            if (ply == 0)
-                sd.rootBest = m;
+            if (score > alpha)
+            {
+                alpha = score;
+                if (ply == 0)
+                    sd.rootBest = m;
+                if (score >= beta) // failhigh
+                {
+                    if (quiet)
+                    {
+                        if (sd.killers[ply][0] != m)
+                        {
+                            sd.killers[ply][1] = sd.killers[ply][0];
+                            sd.killers[ply][0] = m;
+                        }
+                        int &h = sd.history[color][m.from().index()][m.to().index()];
+                        h = std::min(h + depth * depth, 6000);
+                    }
+                    break;
+                }
+            }
         }
     }
-    sd.tt.store(key, alpha, depth, alpha > origAlpha ? BOUND_EXACT : BOUND_UPPER, bestMove, ply);
-    return alpha;
+
+    const TTBound bound = bestScore >= beta       ? BOUND_LOWER
+                          : bestScore > origAlpha ? BOUND_EXACT
+                                                  : BOUND_UPPER;
+    sd.tt.store(key, bestScore, depth, bound, bestMove, ply);
+    return bestScore;
 }
 constexpr int MATE_IN_MAX = MATE - MAXPLY;
 std::mutex outputMutex;
